@@ -1,0 +1,104 @@
+name: NOX Android - safe debug APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nox-debug-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out NOX source
+        uses: actions/checkout@v4
+
+      - name: Recover flat-upload layout inside the runner only
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/java/de/art/nox app/src/main/assets
+          mkdir -p app/src/main/res/drawable app/src/main/res/values
+          mkdir -p gradle/wrapper tests
+
+          move_required() {
+            local src="$1" dst="$2"
+            if [[ -f "$src" && -f "$dst" ]]; then
+              echo "Duplicate NOX source at $src and $dst" >&2
+              exit 1
+            fi
+            if [[ -f "$src" ]]; then
+              mv "$src" "$dst"
+            fi
+            if [[ ! -f "$dst" ]]; then
+              echo "Missing required NOX file: $dst" >&2
+              exit 1
+            fi
+          }
+
+          move_required AndroidManifest.xml app/src/main/AndroidManifest.xml
+          move_required MainActivity.java app/src/main/java/de/art/nox/MainActivity.java
+          move_required NoxConfig.java app/src/main/java/de/art/nox/NoxConfig.java
+          move_required NoxOverlayService.java app/src/main/java/de/art/nox/NoxOverlayService.java
+          move_required nox.png app/src/main/assets/nox.png
+          move_required nox_overlay.html app/src/main/assets/nox_overlay.html
+          move_required nox_icon.xml app/src/main/res/drawable/nox_icon.xml
+          move_required styles.xml app/src/main/res/values/styles.xml
+          move_required gradle-wrapper.properties gradle/wrapper/gradle-wrapper.properties
+          move_required source_checks.js tests/source_checks.js
+
+          if [[ ! -f app/build.gradle ]]; then
+            if [[ ! -f build.gradle ]]; then
+              echo 'Missing build.gradle' >&2
+              exit 1
+            fi
+            mv build.gradle app/build.gradle
+            printf "plugins {\n    id 'com.android.application' version '8.9.2' apply false\n}\n" > build.gradle
+          fi
+          if [[ ! -f build.gradle || ! -f settings.gradle ]]; then
+            echo 'Missing Gradle project configuration' >&2
+            exit 1
+          fi
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 35
+        run: sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+
+      - name: Check NOX assets, manifest, animation and Java sources
+        run: node tests/source_checks.js
+
+      - name: Build installable NOX debug APK
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
+
+      - name: Validate APK ZIP contents
+        run: unzip -t app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload NOX debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOX-Wave-Rider-debug-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
